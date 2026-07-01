@@ -15,16 +15,16 @@ class Program
         public required string Hash { get; set; }
     }
 
-    static readonly HttpClient client = new HttpClient();
-    static readonly string[] acceptedExtensions = { "onnx", "pt", "cfg" };
+    static readonly HttpClient client = new();
+    static readonly string[] acceptedExtensions = ["onnx", "pt", "cfg"];
     static readonly string metadataJsonPath = "metadata.json";
     static readonly string legacyMetadataPath = "metadata.dat";
-    static List<AttatchmentInfo> messages = new List<AttatchmentInfo>();
-    static List<FileInfo> fileInfos = new List<FileInfo>();
+    static readonly List<AttatchmentInfo> messages = [];
+    static List<FileInfo> fileInfos = [];
     static long lastMetadataTimestamp = 0;
     static long GlobalGuildId = 0;
     static bool metadataChanged = false;
-    static Dictionary<string, string> knownOriginals = new Dictionary<string, string>
+    static readonly Dictionary<string, string> knownOriginals = new()
     {
         { "1de5eef8c7275385cdc954c705eb2a9832190555", "Themida Arsenal (4k).onnx" },
         { "68c4945d14148c61d1fbe493085d2f866190c837", "Universal Hamsta v3.onnx" },
@@ -32,10 +32,10 @@ class Program
         { "bfceaa0f9072f09d80bee1c40a06bad17012bf99", "AIOv11.onnx" },
     };
 
-    // static Dictionary<string, string> skipFiles = new Dictionary<string, string>
-    // {
-    //     //{ "GIT BLOB SHA", "FILENAME" },
-    // }; // incase someone requests their model to be skipped
+    static readonly Dictionary<string, string> skipFiles = new()
+    {
+        // { "hash", "filename" },
+    }; // incase someone requests their model to be skipped
 
     static async Task Main(string[] args)
     {
@@ -111,7 +111,7 @@ class Program
             {
                 if (args[i].StartsWith("--"))
                 {
-                    string option = args[i].Substring(2);
+                    string option = args[i][2..];
                     string? value = null;
                     if (i + 1 < args.Length && !args[i + 1].StartsWith("--"))
                     {
@@ -172,7 +172,7 @@ class Program
         if (cliOnly)
         {
             Console.WriteLine(
-                $"[*] Using token: {(token.Length > 8 ? token.Substring(0, 4) + new string('*', token.Length - 8) + token.Substring(token.Length - 4) : token)}"
+                $"[*] Using token: {(token.Length > 8 ? token[..4] + new string('*', token.Length - 8) + token[^4..] : token)}"
             );
             Console.WriteLine($"[*] Using guild ID: {guildId}");
             Console.WriteLine($"[*] Using channel ID: {channelId}");
@@ -334,18 +334,16 @@ class Program
                 },
             };
 
-            using (var response = await client.SendAsync(request))
+            using var response = await client.SendAsync(request);
+            if (!response.IsSuccessStatusCode)
             {
-                if (!response.IsSuccessStatusCode)
-                {
-                    Console.WriteLine(
-                        "[!] Failed to fetch messages. Status code: " + response.StatusCode
-                    );
-                    return null;
-                }
-                var content = await response.Content.ReadAsStringAsync();
-                return JObject.Parse(content);
+                Console.WriteLine(
+                    "[!] Failed to fetch messages. Status code: " + response.StatusCode
+                );
+                return null;
             }
+            var content = await response.Content.ReadAsStringAsync();
+            return JObject.Parse(content);
         }
         catch (Exception ex)
         {
@@ -409,119 +407,125 @@ class Program
     {
         try
         {
-            using (var response = await client.GetAsync(url))
+            using var response = await client.GetAsync(url);
+            if (!response.IsSuccessStatusCode)
             {
-                if (!response.IsSuccessStatusCode)
+                Console.WriteLine(
+                    $"[!] Failed to download file from {url}. Status code: {response.StatusCode}"
+                );
+                return;
+            }
+
+            byte[] file = await response.Content.ReadAsByteArrayAsync();
+            string filename = !string.IsNullOrWhiteSpace(attachment["title"]?.Value<string>())
+                ? $"{attachment["title"]?.Value<string>()}.{extension}"
+                : attachment["filename"]?.Value<string>() ?? $"{GenerateString(8)}.{extension}";
+            string filePath = Path.Combine(extension, filename);
+            byte[] hashBytes = SHABytes(file);
+            string hash = BitConverter.ToString(hashBytes).Replace("-", "").ToLowerInvariant();
+
+            if (filename.StartsWith("best", StringComparison.OrdinalIgnoreCase))
+                return;
+            if (File.Exists(filePath))
+            {
+                DateTime existingFileTime = File.GetLastWriteTimeUtc(filePath);
+                string existingFileHash = SHA(await File.ReadAllBytesAsync(filePath));
+
+                if (
+                    skipFiles.TryGetValue(hash, out string? skipName)
+                    && filename.Equals(skipName, StringComparison.OrdinalIgnoreCase)
+                )
                 {
                     Console.WriteLine(
-                        $"[!] Failed to download file from {url}. Status code: {response.StatusCode}"
+                        $"[*] Skipping download of {filename} due to skip list match for hash {hash[..8]}."
                     );
                     return;
                 }
 
-                byte[] file = await response.Content.ReadAsByteArrayAsync();
-                string filename = !string.IsNullOrWhiteSpace(attachment["title"]?.Value<string>())
-                    ? $"{attachment["title"]?.Value<string>()}.{extension}"
-                    : attachment["filename"]?.Value<string>() ?? $"{GenerateString(8)}.{extension}";
-                string filePath = Path.Combine(extension, filename);
-                byte[] hashBytes = SHABytes(file);
-                string hash = BitConverter.ToString(hashBytes).Replace("-", "").ToLowerInvariant();
-
-                if (filename.StartsWith("best", StringComparison.OrdinalIgnoreCase))
-                    return;
-                if (File.Exists(filePath))
+                if (existingFileHash == hash)
                 {
-                    DateTime existingFileTime = File.GetLastWriteTimeUtc(filePath);
-                    string existingFileHash = SHA(await File.ReadAllBytesAsync(filePath));
-
-                    if (existingFileHash == hash)
+                    if (existingFileTime >= timestamp)
                     {
-                        if (existingFileTime >= timestamp)
-                        {
-                            Console.WriteLine(
-                                $"[*] Skipping download, file already exists and is up to date: {filePath}"
-                            );
-                            return;
-                        }
-                        else
-                        {
-                            string newerDir = Path.Combine(extension, "newer");
-                            if (!Directory.Exists(newerDir))
-                                Directory.CreateDirectory(newerDir);
-                            string newerFilePath = Path.Combine(newerDir, filename);
-                            int counter = 1;
-                            while (File.Exists(newerFilePath))
-                            {
-                                string nameWithoutExt = Path.GetFileNameWithoutExtension(filename);
-                                string ext = Path.GetExtension(filename);
-                                newerFilePath = Path.Combine(
-                                    newerDir,
-                                    $"{nameWithoutExt}_{counter}{ext}"
-                                );
-                                counter++;
-                            }
-                            filePath = newerFilePath;
-                            Console.WriteLine(
-                                $"[~] Existing file is older, saving to 'newer' directory: {filePath}"
-                            );
-                        }
+                        Console.WriteLine(
+                            $"[*] Skipping download, file already exists and is up to date: {filePath}"
+                        );
+                        return;
                     }
                     else
                     {
-                        string nameWithoutExt = Path.GetFileNameWithoutExtension(filename);
-                        string ext = Path.GetExtension(filename);
-                        string duplicateFilePath = Path.Combine(
-                            extension,
-                            $"{nameWithoutExt}_~~{hash.Substring(0, 4)}{ext}"
-                        );
-                        filePath = duplicateFilePath;
+                        string newerDir = Path.Combine(extension, "newer");
+                        if (!Directory.Exists(newerDir))
+                            Directory.CreateDirectory(newerDir);
+                        string newerFilePath = Path.Combine(newerDir, filename);
+                        int counter = 1;
+                        while (File.Exists(newerFilePath))
+                        {
+                            string nameWithoutExt = Path.GetFileNameWithoutExtension(filename);
+                            string ext = Path.GetExtension(filename);
+                            newerFilePath = Path.Combine(
+                                newerDir,
+                                $"{nameWithoutExt}_{counter}{ext}"
+                            );
+                            counter++;
+                        }
+                        filePath = newerFilePath;
                         Console.WriteLine(
-                            $"[~] File with same name but different content exists, saving as: {filePath}"
+                            $"[~] Existing file is older, saving to 'newer' directory: {filePath}"
                         );
                     }
                 }
-
-                var attatchmentInfo = new AttatchmentInfo
+                else
                 {
-                    AttatchmentURL = url,
-                    AuthorID = author?["id"]?.Value<long>() ?? 0,
-                    Username = author?["username"]?.Value<string>() ?? "unknown",
-                    Timestamp = timestamp,
-                    UNIXTimestamp = ((DateTimeOffset)timestamp).ToUnixTimeSeconds(),
-                    OriginalFilename = !string.IsNullOrWhiteSpace(
-                        attachment["title"]?.Value<string>()
-                    )
-                        ? $"{attachment["title"]?.Value<string>()}.{extension}"
-                        : attachment["filename"]?.Value<string>()
-                            ?? $"{GenerateString(8)}.{extension}",
-                    Path = filePath,
-                    Hash = hash,
-                };
-
-                var fileInfo = new FileInfo(
-                    attatchmentInfo.OriginalFilename,
-                    hashBytes,
-                    attatchmentInfo.UNIXTimestamp,
-                    GlobalGuildId,
-                    channelId ?? 0,
-                    messageId ?? 0
-                );
-
-                messages.Add(attatchmentInfo);
-                Console.WriteLine(
-                    $"[+] Downloaded: {filePath} by {author?["username"]?.Value<string>() ?? "unknown"} created at {timestamp}"
-                );
-
-                await File.WriteAllBytesAsync(filePath, file);
-                File.SetCreationTimeUtc(filePath, timestamp);
-                File.SetLastWriteTimeUtc(filePath, timestamp);
-                File.SetLastAccessTimeUtc(filePath, timestamp);
-
-                if (!FileInfo.FileInfoInList(fileInfos, fileInfo))
-                {
-                    fileInfos.Add(fileInfo);
-                    metadataChanged = true;
+                    string nameWithoutExt = Path.GetFileNameWithoutExtension(filename);
+                    string ext = Path.GetExtension(filename);
+                    string duplicateFilePath = Path.Combine(
+                        extension,
+                        $"{nameWithoutExt}_~~{hash[..4]}{ext}"
+                    );
+                    filePath = duplicateFilePath;
+                    Console.WriteLine(
+                        $"[~] File with same name but different content exists, saving as: {filePath}"
+                    );
                 }
+            }
+
+            var attatchmentInfo = new AttatchmentInfo
+            {
+                AttatchmentURL = url,
+                AuthorID = author?["id"]?.Value<long>() ?? 0,
+                Username = author?["username"]?.Value<string>() ?? "unknown",
+                Timestamp = timestamp,
+                UNIXTimestamp = ((DateTimeOffset)timestamp).ToUnixTimeSeconds(),
+                OriginalFilename = !string.IsNullOrWhiteSpace(attachment["title"]?.Value<string>())
+                    ? $"{attachment["title"]?.Value<string>()}.{extension}"
+                    : attachment["filename"]?.Value<string>() ?? $"{GenerateString(8)}.{extension}",
+                Path = filePath,
+                Hash = hash,
+            };
+
+            var fileInfo = new FileInfo(
+                attatchmentInfo.OriginalFilename,
+                hashBytes,
+                attatchmentInfo.UNIXTimestamp,
+                GlobalGuildId,
+                channelId ?? 0,
+                messageId ?? 0
+            );
+
+            messages.Add(attatchmentInfo);
+            Console.WriteLine(
+                $"[+] Downloaded: {filePath} by {author?["username"]?.Value<string>() ?? "unknown"} created at {timestamp}"
+            );
+
+            await File.WriteAllBytesAsync(filePath, file);
+            File.SetCreationTimeUtc(filePath, timestamp);
+            File.SetLastWriteTimeUtc(filePath, timestamp);
+            File.SetLastAccessTimeUtc(filePath, timestamp);
+
+            if (!FileInfo.FileInfoInList(fileInfos, fileInfo))
+            {
+                fileInfos.Add(fileInfo);
+                metadataChanged = true;
             }
         }
         catch (Exception ex)
@@ -549,7 +553,7 @@ class Program
             return FileInfo.LoadFileInfosAsync(metadataJsonPath).Result;
 
         if (!File.Exists(legacyMetadataPath))
-            return new List<FileInfo>();
+            return [];
 
         var legacyFileInfos = FileInfo.LoadLegacyFileInfosAsync(legacyMetadataPath).Result;
         FileInfo.SaveFileInfosAsync(metadataJsonPath, legacyFileInfos).Wait();
@@ -636,11 +640,11 @@ class Program
 
             string? knownOriginalName = null;
             string hashLower = group.Key.ToLowerInvariant();
-            if (knownOriginals.ContainsKey(hashLower))
+            if (knownOriginals.TryGetValue(hashLower, out string? value))
             {
-                knownOriginalName = knownOriginals[hashLower];
+                knownOriginalName = value;
                 Console.WriteLine(
-                    $"[*] Found known original for hash {group.Key.Substring(0, 8)}: {knownOriginalName}"
+                    $"[*] Found known original for hash {group.Key[..8]}: {knownOriginalName}"
                 );
             }
 
@@ -749,9 +753,7 @@ class Program
                 }
             }
 
-            Console.WriteLine(
-                $"[*] Processing duplicates for hash: {group.Key.Substring(0, 8)}..."
-            );
+            Console.WriteLine($"[*] Processing duplicates for hash: {group.Key[..8]}...");
 
             if (keepFile == null)
             {
@@ -919,23 +921,15 @@ class Program
             .Text.Encoding.UTF8.GetBytes($"blob {file.Length}\0")
             .Concat(file)
             .ToArray();
-        using (var sha1 = System.Security.Cryptography.SHA1.Create())
-        {
-            byte[] hashBytes = sha1.ComputeHash(bytes);
-            return BitConverter.ToString(hashBytes).Replace("-", "").ToLowerInvariant();
-        }
+        using var sha1 = System.Security.Cryptography.SHA1.Create();
+        byte[] hashBytes = sha1.ComputeHash(bytes);
+        return BitConverter.ToString(hashBytes).Replace("-", "").ToLowerInvariant();
     }
 
     static byte[] SHABytes(byte[] file)
     {
-        byte[] bytes = System
-            .Text.Encoding.UTF8.GetBytes($"blob {file.Length}\0")
-            .Concat(file)
-            .ToArray();
-        using (var sha1 = System.Security.Cryptography.SHA1.Create())
-        {
-            return sha1.ComputeHash(bytes);
-        }
+        byte[] bytes = [.. System.Text.Encoding.UTF8.GetBytes($"blob {file.Length}\0"), .. file];
+        return System.Security.Cryptography.SHA1.HashData(bytes);
     }
 
     static string FindActualFilePath(string originalPath)
@@ -948,7 +942,7 @@ class Program
         string directory = Path.GetDirectoryName(originalPath) ?? "";
         string filename = Path.GetFileName(originalPath);
 
-        string[] subdirectories = { "newer" };
+        string[] subdirectories = ["newer"];
 
         foreach (string subdir in subdirectories)
         {
@@ -1022,10 +1016,8 @@ public sealed class FileInfo
 
     public FileInfo(string filename, byte[] hash, long timestamp)
     {
-        if (filename is null)
-            throw new ArgumentNullException(nameof(filename));
-        if (hash is null)
-            throw new ArgumentNullException(nameof(hash));
+        ArgumentNullException.ThrowIfNull(filename);
+        ArgumentNullException.ThrowIfNull(hash);
         if (hash.Length != SHA1Length)
             throw new ArgumentException($"Hash must be {SHA1Length} bytes long.", nameof(hash));
 
@@ -1073,8 +1065,7 @@ public sealed class FileInfo
 
     static FileInfo FromRecord(FileInfoRecord record)
     {
-        if (record is null)
-            throw new ArgumentNullException(nameof(record));
+        ArgumentNullException.ThrowIfNull(record);
 
         var fileInfo = new FileInfo(
             record.FileName,
@@ -1100,8 +1091,7 @@ public sealed class FileInfo
 
     static FileInfo FromLegacyBytes(byte[] data)
     {
-        if (data is null)
-            throw new ArgumentNullException(nameof(data));
+        ArgumentNullException.ThrowIfNull(data);
         if (data.Length < 1 + SHA1Length + TimestampLength)
             throw new ArgumentException("Data is too short to be a valid FileInfo.", nameof(data));
 
@@ -1156,24 +1146,21 @@ public sealed class FileInfo
 
     public static async Task<List<FileInfo>> LoadFileInfosAsync(string filePath)
     {
-        if (filePath is null)
-            throw new ArgumentNullException(nameof(filePath));
+        ArgumentNullException.ThrowIfNull(filePath);
         if (!File.Exists(filePath))
-            return new List<FileInfo>();
+            return [];
 
         string json = await File.ReadAllTextAsync(filePath);
         if (string.IsNullOrWhiteSpace(json))
-            return new List<FileInfo>();
+            return [];
 
-        var records =
-            JsonConvert.DeserializeObject<List<FileInfoRecord>>(json) ?? new List<FileInfoRecord>();
+        var records = JsonConvert.DeserializeObject<List<FileInfoRecord>>(json) ?? [];
         return records.Select(FromRecord).ToList();
     }
 
     public static async Task<List<FileInfo>> LoadLegacyFileInfosAsync(string filePath)
     {
-        if (filePath is null)
-            throw new ArgumentNullException(nameof(filePath));
+        ArgumentNullException.ThrowIfNull(filePath);
         var fileInfos = new List<FileInfo>();
         if (!File.Exists(filePath))
             return fileInfos;
@@ -1219,10 +1206,8 @@ public sealed class FileInfo
 
     public static async Task SaveFileInfosAsync(string filePath, List<FileInfo> fileInfos)
     {
-        if (filePath is null)
-            throw new ArgumentNullException(nameof(filePath));
-        if (fileInfos is null)
-            throw new ArgumentNullException(nameof(fileInfos));
+        ArgumentNullException.ThrowIfNull(filePath);
+        ArgumentNullException.ThrowIfNull(fileInfos);
 
         string json = JsonConvert.SerializeObject(
             fileInfos.Select(ToRecord).ToList(),
@@ -1260,6 +1245,8 @@ public static class DotEnv
 
         foreach (var line in File.ReadAllLines(filePath))
         {
+            if (string.IsNullOrWhiteSpace(line) || line.TrimStart().StartsWith('#'))
+                continue;
             var parts = line.Split('=', StringSplitOptions.RemoveEmptyEntries);
 
             if (parts.Length != 2)
